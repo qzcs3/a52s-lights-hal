@@ -88,8 +88,9 @@ symbols/strings.
 Self-tests (run on device as root):
 
 ```sh
-vendor.samsung.hardware.light-service --local-probe   # mapping + alpha path
-vendor.samsung.hardware.light-service --sync-probe    # binder getBrightness
+vendor.samsung.hardware.light-service --local-probe        # mapping + alpha path
+vendor.samsung.hardware.light-service --sync-probe         # 5 binder getBrightness samples
+vendor.samsung.hardware.light-service --trace-probe 15000  # 15 s, 40 ms samples for QS drag
 ```
 
 ## Live verification (vendor v81, 2026-12-25)
@@ -104,18 +105,13 @@ vendor.samsung.hardware.light-service --sync-probe    # binder getBrightness
 - Screen-off (`dpms Off`) writes are skipped; on wake/resume the next poll
   rewrites the correct value.
 
-## Known issue (not yet addressed in code)
+## QS live-drag brightness (HAL-only reference adaptation)
 
-- **QS slider does not update live while dragging (2026-12-25, user
-  report):** moving the brightness slider in Quick Settings only changes
-  the panel after the finger is released — unlike stock behavior where
-  brightness follows the drag continuously. The HAL itself tracks raw
-  brightness changes in ~65–100 ms when `IDisplayManager.getBrightness(0)`
-  changes, so this is not the HAL polling/poll-rate path; it appears to be
-  ColorOS slider/framework commit behavior (brightness value not pushed
-  to `DisplayManager` until touch-up). Deferred by request — noted for a
-  future fix (do not patch framework JARs; investigate slider/provider
-  side first).
+- **Reference behavior:** the ColorOS smali guide's `OplusDisplayPowerControllerExtImpl.notifyBrightnessChange(F)` clamps the logical brightness to `0..8192`, maps it to the A52s backlight using the Gamma 2.2 curve, and writes `/sys/class/backlight/panel0-backlight/brightness` immediately. This direct-write behavior has now been translated into the existing HAL's `ILights.setLightState()` path; no system app or framework JAR is modified.
+- **HAL change:** when ColorOS sends `state.color` with alpha byte clear and integer payload `0..8192`, `LightsService::setLightState()` now treats that payload as raw logical brightness, uses `PanelBrightness::mapRawToNode()` (same Gamma 2.2 mapping), and writes the node immediately if `dpms == On`. Alpha-zero values outside `0..8192` remain ignored. `BrightnessSync` remains as fallback for persistent brightness and auto-brightness changes; its idle poll is also 40 ms, limiting post-update polling wait to roughly one sample.
+- **Prior trace:** the user's [trace](file:///home/spize/projects/rom-porting/a52s/ColorOS/ColorOS-17.0.1/analyzing/logcat-p2/logs/a52s-lights-hal-trace.log) sampled `IDisplayManager.getBrightness(0)` and the panel node, not HAL `setLightState()` calls. It showed five DisplayManager transitions and panel convergence delays of 40–245 ms. That trace did not establish whether `setLightState()` receives intermediate brightness values during the drag; the direct HAL path is the exact behavior this adaptation is intended to cover.
+- **Verification state:** standalone ARM64 build, source-tree verifier, and staged-binary verifier pass. The built binary is staged at `target/vendor/bin/hw/vendor.samsung.hardware.light-service`; existing `vendor_file_contexts` and `vendor_fs_config` entries already define `hal_light_default_exec` and UID 0/GID 2000/mode 0755. It has not been flashed or device-tested. Next verify logcat lines `setLightState: raw brightness=...` during a held drag and compare the physical panel node. If those calls do not occur until release, the source event is not reaching `ILights` during drag, and this HAL-only route cannot make it live.
+- **Diagnostic probe:** `--trace-probe [duration_ms]` samples the DisplayManager value and panel node every 40 ms; it does not write sysfs.
 
 ## Notes / history
 

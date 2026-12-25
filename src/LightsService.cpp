@@ -38,12 +38,22 @@ ndk::ScopedAStatus LightsService::setLightState(
         return ndk::ScopedAStatus::ok();
     }
     if (alpha == 0) {
-        // ColorOS ExtImpl compatibility path passes (int)brightnessFloat
-        // as the color (alpha byte clear). The authoritative value comes
-        // from the DisplayManager sync thread; do not drive the panel
-        // from this truncated representation.
+        // ColorOS' OplusDisplayPowerControllerExtImpl path forwards the
+        // logical brightness as an integer in the color field (0..8192,
+        // alpha byte clear). Treat only this bounded encoding as raw
+        // brightness and write it immediately, matching the direct-write
+        // behavior of notifyBrightnessChange(F) without patching framework.
+        if (color <= 8192u) {
+            const int raw = static_cast<int>(color);
+            const int node = panel_.mapRawToNode(static_cast<float>(raw));
+            __android_log_print(ANDROID_LOG_DEBUG, LOG_TAG,
+                                "setLightState: raw brightness=%d node=%d",
+                                raw, node);
+            panel_.writeNodeIfPanelOn(node);
+            return ndk::ScopedAStatus::ok();
+        }
         __android_log_print(ANDROID_LOG_DEBUG, LOG_TAG,
-                            "setLightState: legacy color=0x%08x ignored (sync thread owns panel)",
+                            "setLightState: alpha-zero color out of brightness range=0x%08x ignored",
                             color);
         return ndk::ScopedAStatus::ok();
     }

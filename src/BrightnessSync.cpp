@@ -21,10 +21,14 @@ constexpr const char* kDisplayManagerDescriptor =
 // android.hardware.display.IDisplayManager$Stub.TRANSACTION_getBrightness
 constexpr uint32_t kTransactionGetBrightness = 39;
 constexpr int32_t kDisplayId = 0;
-// Fast poll while the value is moving (ColorOS brightness ramp / QS drag),
-// slow poll once settled so an idle device is not woken 25x per second.
+// Keep the poll interval at 40 ms even after the value settles. The drag
+// trace showed that a brightness update arriving after the 1.2 s active
+// window could wait almost the full 250 ms idle interval before the HAL
+// noticed it. This bounds that post-update delay to roughly one sample.
+// Trade-off: this performs about 25 DisplayManager binder queries per second
+// while the panel is on, instead of about 4 per second at the old idle rate.
 constexpr auto kFastPollInterval = std::chrono::milliseconds(40);
-constexpr auto kIdlePollInterval = std::chrono::milliseconds(250);
+constexpr auto kIdlePollInterval = std::chrono::milliseconds(40);
 constexpr auto kActiveWindow = std::chrono::milliseconds(1200);
 
 }  // namespace

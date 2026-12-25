@@ -30,5 +30,7 @@ STRINGS="$(strings "$BIN")"
 echo "$STRINGS" | grep -q 'android.hardware.light.ILights/default' || fail "service name missing"
 echo "$STRINGS" | grep -q '/sys/class/backlight/panel0-backlight/brightness' || fail "panel node path missing"
 echo "$STRINGS" | grep -q 'android.hardware.display.IDisplayManager' || fail "display-manager descriptor missing"
+grep -F -- '--trace-probe' <<< "$STRINGS" >/dev/null || fail "drag trace probe missing"
+grep -F 'setLightState: raw brightness=' <<< "$STRINGS" >/dev/null || fail "raw brightness light-state path missing"
 
 echo "VERIFY ALL_CHECKS_PASSED"

@@ -4,8 +4,10 @@
 
 #include <unistd.h>
 
+#include <chrono>
 #include <csignal>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <string>
 #include <vector>
@@ -114,10 +116,57 @@ int syncProbe() {
     return failures == 0 ? 0 : 1;
 }
 
+int traceProbe(int durationMs) {
+    // This probe can run from /data/local/tmp under the shell domain, which
+    // may not have sysfs permissions. Keep maxNode's known A52s default and
+    // make the panel read best-effort; the probe never writes sysfs.
+    a52s::lights::PanelBrightness panel;
+    a52s::lights::BrightnessSync sync(&panel);
+    using Clock = std::chrono::steady_clock;
+    const auto start = Clock::now();
+    const auto deadline = start + std::chrono::milliseconds(durationMs);
+    int failures = 0;
+    int sample = 0;
+    printf("trace_probe: duration_ms=%d interval_ms=40; drag the QS slider during capture\n",
+           durationMs);
+    while (Clock::now() < deadline) {
+        float raw = 0.0f;
+        int stage = 0;
+        int32_t ts = 0;
+        int32_t exc = 0;
+        const bool ok = sync.queryRawBrightnessDiag(&raw, &stage, &ts, &exc);
+        const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
+                                 Clock::now() - start)
+                                 .count();
+        printf("sample=%d t_ms=%lld ok=%d stage=%d transact=%d exception=%d raw=%.1f node=%d panel=%s\n",
+               sample++, static_cast<long long>(elapsed), ok ? 1 : 0, stage, ts, exc,
+               raw, panel.mapRawToNode(raw), readNodeValue().c_str());
+        if (!ok) failures++;
+        fflush(stdout);
+        usleep(40000);
+    }
+    printf("trace_probe: finished samples=%d failures=%d\n", sample, failures);
+    return failures == 0 ? 0 : 1;
+}
+
 int main(int argc, char** argv) {
     for (int i = 1; i < argc; i++) {
         if (strcmp(argv[i], "--local-probe") == 0) return localProbe();
         if (strcmp(argv[i], "--sync-probe") == 0) return syncProbe();
+        if (strcmp(argv[i], "--trace-probe") == 0) {
+            long durationMs = 10000;
+            if (i + 1 < argc) {
+                char* end = nullptr;
+                const long parsed = std::strtol(argv[i + 1], &end, 10);
+                if (end != argv[i + 1] && *end == '\0') {
+                    durationMs = parsed;
+                    i++;
+                }
+            }
+            if (durationMs < 1000) durationMs = 1000;
+            if (durationMs > 60000) durationMs = 60000;
+            return traceProbe(static_cast<int>(durationMs));
+        }
     }
 
     std::signal(SIGPIPE, SIG_IGN);
