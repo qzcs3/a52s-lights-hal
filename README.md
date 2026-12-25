@@ -24,13 +24,17 @@ instance android.hardware.light.ILights/default (VINTF version 3)
 
 ## How brightness works
 
-1. **Raw value source.** A background thread calls
-   `IDisplayManager.getBrightness(0)` on the `display` service every 40 ms
-   while the value is moving (QS drag, brightness ramp animation,
-   auto-brightness changes). The current idle interval is also 40 ms, so
-   brightness changes remain bounded to roughly one sample interval. The reply is
-   the same raw ColorOS brightness (`222..8191`, mode 1 multi-brightness)
-   that the slider controls.
+1. **Live value source.** A background thread polls
+   `IDisplayManager.getBrightnessInfo(0)` (transaction 43) on the `display`
+   service every 40 ms, both while moving and idle. The reply contains both
+   the committed setting (`brightness`) and the live effective target
+   (`adjustedBrightness`). The HAL prefers a finite positive
+   `adjustedBrightness`, falls back to `brightness`, then legacy
+   `IDisplayManager.getBrightness(0)` (transaction 39), then the last cached
+   raw value on binder errors. During a held QS drag ColorOS updates only
+   `adjustedBrightness`; `brightness`/`getBrightness(0)` stays at the old
+   setting until the finger is lifted, which was the original release-only
+   behavior.
 2. **Gamma 2.2 curve.** The raw value is mapped onto the panel backlight
    node (`max_brightness=486`, AMOLED drive levels):
 
@@ -51,8 +55,17 @@ instance android.hardware.light.ILights/default (VINTF version 3)
    `/sys/class/drm/card0-DSI-1/dpms == "On"` (the Samsung SDE driver
    rejects writes while the panel is off). The HAL retries on the next
    poll and forces a rewrite after screen-on edges and recovery from
-   binder errors.
-4. **`ILights` calls.** `getLights()` reports a single backlight light
+   binder errors. While `dpms` is `Off` the framework reports an off-state
+   `adjustedBrightness` (observed 222), but the HAL does not write it; on
+   wake the next poll writes the real target brightness.
+4. **Temporary screen brightness boost.** ColorOS `PowerManagerService`
+   holds a five-second display boost via `BoostBrightnessStrategy`. The HAL
+   queries `IPowerManager.isScreenBrightnessBoosted()` (transaction 63) on
+   the `power` service. While true (and the panel is `On`) it writes the
+   panel maximum; after expiry it restores the mapped current effective
+   brightness. If the boost query fails, the HAL falls back to the normal
+   mapping rather than pinning maximum.
+5. **`ILights` calls.** `getLights()` reports a single backlight light
    (`id=0`, `ordinal=0`, `type=BACKLIGHT=0`). `setLightState()` handles
    the legacy ARGB alpha byte path (`alpha` mapped linearly to the node;
    `color == 0` turns off; alpha 0 is ignored because ColorOS passes
@@ -67,6 +80,7 @@ instance android.hardware.light.ILights/default (VINTF version 3)
 - `vendor/etc/selinux/vendor_sepolicy.cil`:
   - `(allow hal_light_default system_server_30_0 (binder (call transfer)))`
   - `(allow hal_light_default display_service_30_0 (service_manager (find)))`
+  - `(allow hal_light_default power_service_30_0 (service_manager (find)))`
 
   `hal_light_default` already has access to `vendor_sysfs_graphics`
   (`panel0-backlight/brightness`) and `sysfs` (`card0-DSI-1/dpms`). Policy
@@ -82,7 +96,7 @@ Requires Android NDK 27 and SDK build-tools 34 `aidl`:
 
 Outputs the stripped ARM64 PIE binary at
 `standalone/dist/vendor/bin/hw/vendor.samsung.hardware.light-service`.
-`./standalone/verify.sh` checks the ELF, LL-NDK-only dependencies
+`./standalone/verify.sh <binary>` checks the ELF, LL-NDK-only dependencies
 (`libbinder_ndk`, `liblog`, `libdl`, `libm`, `libc`) and required
 symbols/strings.
 
@@ -90,36 +104,44 @@ Self-tests (run on device as root):
 
 ```sh
 vendor.samsung.hardware.light-service --local-probe        # mapping + alpha path
-vendor.samsung.hardware.light-service --sync-probe         # 5 binder getBrightness samples
-vendor.samsung.hardware.light-service --trace-probe 15000  # 15 s, 40 ms samples for QS drag
+vendor.samsung.hardware.light-service --sync-probe         # 5 getBrightnessInfo(0) samples
+vendor.samsung.hardware.light-service --trace-probe 15000  # 15 s, 40 ms samples + panel node
 ```
 
-## Live verification (vendor v81, 2026-12-25)
+## Live verification (vendor v83, 2026-12-25)
 
-- Service running under `u:r:hal_light_default:s0`, Enforcing, zero new
-  AVCs; `dumpsys lights` shows `Light id=0 ordinal=0`.
+- Binary SHA-256
+  `d3a0d929a257f38ff140c09e0b41051170fdfbeae6120676f48c6ce392e3da65`
+  (307,584 bytes); `verify.sh` reports `VERIFY ALL_CHECKS_PASSED`; staged at
+  `target/vendor/bin/hw/vendor.samsung.hardware.light-service` and flashed in
+  `vendor.img` v83 (`94f8e4d6ae71447b1c6e3a62f9f2d6b1fa3422cda2bff30a668e32ddd3e44844`,
+  965 MiB EROFS, MIO `mkfs.erofs 1.8.10`, UUID
+  `4bb21885-c151-db8e-726c-44be5133c28c`, no `BIG_PCLUSTER`).
+- `boot_completed=1`, SDK 37, Enforcing, light service running as
+  `u:r:hal_light_default:s0` (PID 1090), `dumpsys lights` shows
+  `Light id=0 ordinal=0`, zero new AVCs (only the pre-existing non-fatal
+  `boot_status_prop` read denial).
 - `settings put system screen_brightness` sweep in both directions tracks
-  the node exactly (`222→1 … 8191→486`) with measured latency ~65–100 ms.
-- QS slider drag changes brightness end-to-end across the continuous
-  range without top-end saturation, **but only commits after the finger
-  is lifted** (see Known issue below).
-- Screen-off (`dpms Off`) writes are skipped; on wake/resume the next poll
-  rewrites the correct value.
-
-## QS live-drag brightness (HAL-only reference adaptation)
-
-- **Reference behavior:** the ColorOS smali guide's `OplusDisplayPowerControllerExtImpl.notifyBrightnessChange(F)` clamps the logical brightness to `0..8192`, maps it to the A52s backlight using the Gamma 2.2 curve, and writes `/sys/class/backlight/panel0-backlight/brightness` immediately. This direct-write behavior has now been translated into the existing HAL's `ILights.setLightState()` path; no system app or framework JAR is modified.
-- **HAL change:** when ColorOS sends `state.color` with alpha byte clear and integer payload `0..8192`, `LightsService::setLightState()` now treats that payload as raw logical brightness, uses `PanelBrightness::mapRawToNode()` (same Gamma 2.2 mapping), and writes the node immediately if `dpms == On`. Alpha-zero values outside `0..8192` remain ignored. `BrightnessSync` remains as fallback for persistent brightness and auto-brightness changes; its idle poll is also 40 ms, limiting post-update polling wait to roughly one sample.
-- **Prior trace:** the user's [trace](file:///home/spize/projects/rom-porting/a52s/ColorOS/ColorOS-17.0.1/analyzing/logcat-p2/logs/a52s-lights-hal-trace.log) sampled `IDisplayManager.getBrightness(0)` and the panel node, not HAL `setLightState()` calls. It showed five DisplayManager transitions and panel convergence delays of 40–245 ms. That trace did not establish whether `setLightState()` receives intermediate brightness values during the drag; the direct HAL path is the exact behavior this adaptation is intended to cover.
-- **Verification state:** standalone ARM64 build, source-tree verifier, and staged-binary verifier pass. The built binary is staged at `target/vendor/bin/hw/vendor.samsung.hardware.light-service`; existing `vendor_file_contexts` and `vendor_fs_config` entries already define `hal_light_default_exec` and UID 0/GID 2000/mode 0755. It has not been flashed or device-tested. Next verify logcat lines `setLightState: raw brightness=...` during a held drag and compare the physical panel node. If those calls do not occur until release, the source event is not reaching `ILights` during drag, and this HAL-only route cannot make it live.
-- **Diagnostic probe:** `--trace-probe [duration_ms]` samples the DisplayManager value and panel node every 40 ms; it does not write sysfs.
-
-## Temporary ColorOS screen-brightness boost
-
-- ColorOS 17's `PowerManagerService` tracks the temporary display boost for five seconds. `BoostBrightnessStrategy` uses the model's maximum brightness, but `IDisplayManager.getBrightness(0)` returns the user's setting rather than that effective boosted value.
-- `BrightnessSync` now queries `android.os.IPowerManager.isScreenBrightnessBoosted()` (transaction 63, reverse-engineered from the donor `framework.jar`). While true, it writes the A52s backlight maximum (`max_brightness`, observed as 486) only when DPMS is `On`. On expiry, it restores the mapped current setting; if the PowerManager query fails, it also falls back to the normal setting rather than pinning maximum brightness.
-- SELinux adds only service-manager `find` for `power_service_30_0` to `hal_light_default`; its existing Binder call permission to `system_server_30_0` is reused. The existing vendor config entries for `vendor_sepolicy.cil` already specify root:root 0644 and `vendor_configs_file`.
-- Logs include `screen brightness boost active/inactive`, `sync: raw=... boost=... node=...`, and a one-shot warning if the boost query cannot be made. This path is source- and build-verified only until tested on the Galaxy A52s.
+  the node exactly (`222→1, 1000→5, 2053→23, 3000→53, 4675→141, 6000→245,
+  8191→486` and reverse) with measured latency ~65–100 ms.
+- QS held drag (down, 5 s swipe): node updated live
+  `200→190→…→41` across 103 HAL writes with `source=adjusted`
+  (`adjustedBrightness` 5436→2670) while the committed `brightness` field
+  stayed at 5471 until release — no wait for finger lift.
+- QS held drag (up, 5 s swipe): node updated live `1→2→…→20` across
+  19 HAL writes (`adjustedBrightness` 617→1907) while `brightness` stayed
+  at 222.
+- Sleep/wake: writes skipped while `dpms Off`; wake restores the mapped
+  brightness (e.g. `1934→node 20`, `5471→node 200`).
+- Temporary brightness boost: root `service call power 59 i64 <uptime_ms>`
+  produced `screen brightness boost active` and
+  `source=adjusted raw=8191.0 brightness=3000.0 adjusted=8191.0 boost=1 node=486/486`;
+  on expiry, `screen brightness boost inactive` and
+  `source=adjusted raw=3000.0 brightness=3000.0 adjusted=3000.0 boost=0 node=53/486`.
+- On-device `--sync-probe`: 5/5 `ok=1 stage=0 transact=0 exception=0
+  brightness=5471.0 adjusted=5471.0 effective=5471.0 node=200`.
+- Device left at `screen_brightness=5471`, `screen_off_timeout=60000`,
+  `stay_on_while_plugged_in=0`, Enforcing.
 
 ## Notes / history
 

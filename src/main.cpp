@@ -5,6 +5,7 @@
 #include <unistd.h>
 
 #include <chrono>
+#include <cmath>
 #include <csignal>
 #include <cstdio>
 #include <cstdlib>
@@ -101,13 +102,25 @@ int syncProbe() {
     a52s::lights::BrightnessSync sync(&panel);
     int failures = 0;
     for (int i = 0; i < 5; i++) {
-        float raw = 0.0f;
+        a52s::lights::DisplayBrightnessInfo info;
         int stage = 0;
         int32_t ts = 0;
         int32_t exc = 0;
-        bool ok = sync.queryRawBrightnessDiag(&raw, &stage, &ts, &exc);
-        printf("try %d: ok=%d stage=%d transact=%d exception=%d raw=%f node=%d\n", i,
-               ok ? 1 : 0, stage, ts, exc, raw, panel.mapRawToNode(raw));
+        bool ok = sync.queryBrightnessInfoDiag(&info, &stage, &ts, &exc);
+        float effective = 0.0f;
+        if (ok) {
+            if (std::isfinite(info.adjustedBrightness) &&
+                info.adjustedBrightness > 0.0f) {
+                effective = info.adjustedBrightness;
+            } else if (std::isfinite(info.brightness) && info.brightness > 0.0f) {
+                effective = info.brightness;
+            }
+        }
+        printf("try %d: ok=%d stage=%d transact=%d exception=%d "
+               "brightness=%f adjusted=%f effective=%f node=%d\n",
+               i, ok ? 1 : 0, stage, ts, exc, info.brightness,
+               info.adjustedBrightness, effective,
+               panel.mapRawToNode(effective));
         if (!ok) failures++;
         usleep(200000);
     }
@@ -130,17 +143,28 @@ int traceProbe(int durationMs) {
     printf("trace_probe: duration_ms=%d interval_ms=40; drag the QS slider during capture\n",
            durationMs);
     while (Clock::now() < deadline) {
-        float raw = 0.0f;
+        a52s::lights::DisplayBrightnessInfo info;
         int stage = 0;
         int32_t ts = 0;
         int32_t exc = 0;
-        const bool ok = sync.queryRawBrightnessDiag(&raw, &stage, &ts, &exc);
+        const bool ok = sync.queryBrightnessInfoDiag(&info, &stage, &ts, &exc);
+        float effective = 0.0f;
+        if (ok) {
+            if (std::isfinite(info.adjustedBrightness) &&
+                info.adjustedBrightness > 0.0f) {
+                effective = info.adjustedBrightness;
+            } else if (std::isfinite(info.brightness) && info.brightness > 0.0f) {
+                effective = info.brightness;
+            }
+        }
         const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
                                  Clock::now() - start)
                                  .count();
-        printf("sample=%d t_ms=%lld ok=%d stage=%d transact=%d exception=%d raw=%.1f node=%d panel=%s\n",
-               sample++, static_cast<long long>(elapsed), ok ? 1 : 0, stage, ts, exc,
-               raw, panel.mapRawToNode(raw), readNodeValue().c_str());
+        printf("sample=%d t_ms=%lld ok=%d stage=%d transact=%d exception=%d "
+               "brightness=%.1f adjusted=%.1f effective=%.1f node=%d panel=%s\n",
+               sample++, static_cast<long long>(elapsed), ok ? 1 : 0, stage, ts,
+               exc, info.brightness, info.adjustedBrightness, effective,
+               panel.mapRawToNode(effective), readNodeValue().c_str());
         if (!ok) failures++;
         fflush(stdout);
         usleep(40000);

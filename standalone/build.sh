@@ -61,8 +61,11 @@ find_libbinder_ndk() {
     )
     for c in "${candidates[@]}"; do
         if [ -f "$c" ]; then
-            if "$TOOLCHAIN/bin/llvm-nm" -D --defined-only "$c" 2>/dev/null |
-                    grep -q 'AServiceManager_addService'; then
+            # Capture nm output first: `nm | grep -q` can make nm exit on
+            # SIGPIPE under `set -o pipefail` and falsely report no match.
+            local symbols
+            symbols="$("$TOOLCHAIN/bin/llvm-nm" -D --defined-only "$c" 2>/dev/null || true)"
+            if printf '%s\n' "$symbols" | grep -q 'AServiceManager_addService'; then
                 echo "$c"
                 return 0
             fi
