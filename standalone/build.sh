@@ -83,10 +83,12 @@ LLVM_STRIP="$TOOLCHAIN/bin/llvm-strip"
 [ -x "$CXX" ] || { echo "ERROR: $CXX is missing"; exit 1; }
 SYSROOT="$TOOLCHAIN/sysroot"
 
-# Regenerate the donor nits table (deterministic from the ROM tree XML).
-python3 "$ROOT/tools/gen_brightness_table.py" \
-    "$ROM_TREE/system/my_product/vendor/etc/display_brightness_config_P_7.xml" \
-    "$ROOT/include/BrightnessTable.h"
+# Regenerate the A52s raw->node brightness curve (deterministic from the
+# ColorOS intended-nits table and checked-in A52s mRawNits calibration).
+python3 "$ROOT/tools/gen_raw_brightness_curve.py" \
+    "$ROM_TREE/system/system_ext/etc/display_brightness_config_default.xml" \
+    "$ROOT/data/a52s_panel_mRawNits.txt" \
+    "$ROOT/include/RawBrightnessCurve.h"
 
 echo "toolchain : $TOOLCHAIN"
 echo "aidl      : $AIDL_BIN"

@@ -1,5 +1,7 @@
 #include "PanelBrightness.h"
 
+#include "RawBrightnessCurve.h"
+
 #include <fcntl.h>
 #include <unistd.h>
 
@@ -18,17 +20,16 @@ constexpr const char* kMaxBrightnessPath =
     "/sys/class/backlight/panel0-backlight/max_brightness";
 constexpr const char* kDpmsPath = "/sys/class/drm/card0-DSI-1/dpms";
 
-// ColorOS raw brightness spans 0..8192 (222..8191 in practice). The panel
-// node is linear in drive current, while human perception is roughly
-// logarithmic, so a linear raw->node mapping makes low slider positions
-// jump and high ones feel dead. Gamma 2.2 matches the stock A52s curve:
-//   node = round((raw / 8192)^2.2 * maxNode)
-// This is the same math previously validated in the deodexed framework
-// (ace-turbo-6v brightness-fix.md), now implemented in the HAL instead
-// of patching services.jar. Raw values > 0 clamp to at least 1 so the
+// ColorOS raw brightness spans 0..10239: the normal slider range is
+// 222..8191 and 8192..10239 is the extended range. The ColorOS display
+// brightness table assigns each raw level an intended luminance in nits,
+// while the A52s panel calibration (mRawNits, 487 hardware nodes) says
+// which node produces that luminance. RawBrightnessCurve.h is generated
+// from those two tables by tools/gen_raw_brightness_curve.py, inverting
+// mRawNits with linear interpolation and applying a running maximum so the
+// small non-monotonic jitter in the ColorOS nits column cannot make the
+// emitted node step down. Any positive raw maps to at least node 1 so the
 // lowest slider step stays dim instead of blanking the backlight.
-constexpr double kRawFullScale = 8192.0;
-constexpr double kGamma = 2.2;
 
 int clampInt(int v, int lo, int hi) {
     return v < lo ? lo : (v > hi ? hi : v);
@@ -69,14 +70,24 @@ bool PanelBrightness::init() {
 
 int PanelBrightness::mapRawToNode(float raw) const {
     if (!std::isfinite(raw) || raw < 0.0f) return -1;
-    int level = static_cast<int>(lround(raw));
-    if (level <= 0) return 0;
-    double normalized = static_cast<double>(level) / kRawFullScale;
-    if (normalized > 1.0) normalized = 1.0;
-    long node = lround(std::pow(normalized, kGamma) * maxNode_);
-    int result = clampInt(static_cast<int>(node), 0, maxNode_);
-    if (result < 1) result = 1;
-    return result;
+    if (raw <= 0.0f) return 0;
+    const double position = static_cast<double>(raw);
+    int node = 0;
+    if (position >= static_cast<double>(kBrightnessCurveMaxRaw)) {
+        node = kBrightnessCurveRawToNode[kBrightnessCurveMaxRaw];
+    } else {
+        const int lower = static_cast<int>(position);
+        const double fraction = position - static_cast<double>(lower);
+        const int lowerNode = kBrightnessCurveRawToNode[lower];
+        const int upperNode = kBrightnessCurveRawToNode[lower + 1];
+        node = static_cast<int>(std::lround(
+            static_cast<double>(lowerNode) +
+            fraction * static_cast<double>(upperNode - lowerNode)));
+    }
+    if (node < 1) node = 1;
+    if (node > kBrightnessCurveMaxNode) node = kBrightnessCurveMaxNode;
+    if (node > maxNode_) node = maxNode_;
+    return node;
 }
 
 int PanelBrightness::mapAlphaToNode(int alpha) const {

@@ -56,14 +56,42 @@ int localProbe() {
     check(lights.size() == 1 && lights[0].id == 0 && lights[0].type == 0,
           "getLights returns single backlight id=0 type=0");
 
-    // Gamma 2.2 anchors: 222 -> 1 (floor), 1000 -> ~5, 8191 -> max.
-    int n222 = panel.mapRawToNode(222.0f);
-    int n1000 = panel.mapRawToNode(1000.0f);
-    int nMax = panel.mapRawToNode(8191.0f);
-    printf("raw 222->%d 1000->%d 8191->%d (max %d)\n", n222, n1000, nMax,
+    // Monotone A52s LUT anchors from ColorOS intended nits + mRawNits.
+    const int n0 = panel.mapRawToNode(0.0f);
+    const int n1 = panel.mapRawToNode(1.0f);
+    const int n222 = panel.mapRawToNode(222.0f);
+    const int n1000 = panel.mapRawToNode(1000.0f);
+    const int n5701 = panel.mapRawToNode(5701.0f);
+    const int n6410 = panel.mapRawToNode(6410.0f);
+    const int n8191 = panel.mapRawToNode(8191.0f);
+    const int n8192 = panel.mapRawToNode(8192.0f);
+    const int n10239 = panel.mapRawToNode(10239.0f);
+    printf("raw 0->%d 1->%d 222->%d 1000->%d 5701->%d 6410->%d 8191->%d "
+           "8192->%d 10239->%d (max %d)\n",
+           n0, n1, n222, n1000, n5701, n6410, n8191, n8192, n10239,
            panel.maxNode());
-    check(n222 == 1 && n222 < n1000 && n1000 < nMax && nMax == panel.maxNode(),
-          "gamma 2.2 raw mapping monotonic, floor 1, max at 8191");
+    check(n0 == 0 && n1 == 1 && n222 == 2 && n1000 == 7 && n5701 == 155 &&
+              n6410 == 190 && n8191 == 294 && n8192 == 294 &&
+              n10239 == panel.maxNode(),
+          "monotone A52s LUT anchors match");
+    check(panel.mapRawToNode(-1.0f) == -1, "negative raw rejected");
+    check(panel.mapRawToNode(20000.0f) == panel.maxNode(),
+          "raw above curve range clamps to max node");
+    check(panel.mapRawToNode(109.4f) == 1 && panel.mapRawToNode(109.6f) == 2,
+          "fractional raw interpolates between LUT entries");
+    bool curveOk = true;
+    int prevNode = -1;
+    for (int raw = 0; raw <= 10239; raw++) {
+        const int node = panel.mapRawToNode(static_cast<float>(raw));
+        if (raw == 0) {
+            if (node != 0) curveOk = false;
+        } else if (node < 1 || node < prevNode || node > panel.maxNode() ||
+                   node - prevNode > 1) {
+            curveOk = false;
+        }
+        prevNode = node;
+    }
+    check(curveOk, "raw 0..10239 monotonic with at most one node per step");
 
     // Alpha path: alpha=255 -> max.
     HwLightState state;
