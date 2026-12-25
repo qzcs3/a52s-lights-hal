@@ -84,6 +84,7 @@ bool BrightnessSync::queryRawBrightnessDiag(float* out, int* stage,
         AParcel_writeInt32(data, kDisplayId);
         binder_status_t ts =
             AIBinder_transact(binder, kTransactionGetBrightness, &data, &reply, 0);
+        data = nullptr;  // AIBinder_transact takes ownership of the input parcel.
         *transactStatus = static_cast<int32_t>(ts);
         if (ts == STATUS_OK && reply != nullptr) {
             int32_t exc = -1;
@@ -157,6 +158,7 @@ bool BrightnessSync::queryScreenBrightnessBoostedDiag(
     if (AIBinder_prepareTransaction(binder, &data) == STATUS_OK) {
         binder_status_t ts = AIBinder_transact(
             binder, kTransactionIsScreenBrightnessBoosted, &data, &reply, 0);
+        data = nullptr;  // AIBinder_transact takes ownership of the input parcel.
         *transactStatus = static_cast<int32_t>(ts);
         if (ts == STATUS_OK && reply != nullptr) {
             int32_t exc = -1;
