@@ -98,10 +98,24 @@ vendor.samsung.hardware.light-service --sync-probe    # binder getBrightness
   AVCs; `dumpsys lights` shows `Light id=0 ordinal=0`.
 - `settings put system screen_brightness` sweep in both directions tracks
   the node exactly (`222→1 … 8191→486`) with measured latency ~65–100 ms.
-- QS slider drag works end-to-end: visible, smooth dimming/brightening,
-  continuous range without top-end saturation.
+- QS slider drag changes brightness end-to-end across the continuous
+  range without top-end saturation, **but only commits after the finger
+  is lifted** (see Known issue below).
 - Screen-off (`dpms Off`) writes are skipped; on wake/resume the next poll
   rewrites the correct value.
+
+## Known issue (not yet addressed in code)
+
+- **QS slider does not update live while dragging (2026-12-25, user
+  report):** moving the brightness slider in Quick Settings only changes
+  the panel after the finger is released — unlike stock behavior where
+  brightness follows the drag continuously. The HAL itself tracks raw
+  brightness changes in ~65–100 ms when `IDisplayManager.getBrightness(0)`
+  changes, so this is not the HAL polling/poll-rate path; it appears to be
+  ColorOS slider/framework commit behavior (brightness value not pushed
+  to `DisplayManager` until touch-up). Deferred by request — noted for a
+  future fix (do not patch framework JARs; investigate slider/provider
+  side first).
 
 ## Notes / history
 
