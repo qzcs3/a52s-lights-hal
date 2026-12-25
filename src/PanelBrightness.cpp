@@ -49,7 +49,8 @@ bool PanelBrightness::readTextFile(const char* path, std::string* out) {
 }
 
 bool PanelBrightness::writeTextFile(const char* path, const std::string& data) {
-    int fd = open(path, O_WRONLY);
+    int fd = open(path, O_WRONLY | O_TRUNC);
+    if (fd < 0 && errno == EINVAL) fd = open(path, O_WRONLY);
     if (fd < 0) return false;
     ssize_t written = write(fd, data.data(), data.size());
     int savedErrno = errno;

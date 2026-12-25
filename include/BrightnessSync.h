@@ -32,6 +32,11 @@ public:
     // 5=read float failed, 0=ok.
     bool queryRawBrightnessDiag(float* out, int* stage, int32_t* transactStatus,
                                 int32_t* exception);
+    // Query ColorOS 17 PowerManagerService's temporary brightness-boost state.
+    bool queryScreenBrightnessBoosted(bool* out);
+    bool queryScreenBrightnessBoostedDiag(bool* out, int* stage,
+                                          int32_t* transactStatus,
+                                          int32_t* exception);
 
 private:
     void loop();

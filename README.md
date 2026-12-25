@@ -27,7 +27,8 @@ instance android.hardware.light.ILights/default (VINTF version 3)
 1. **Raw value source.** A background thread calls
    `IDisplayManager.getBrightness(0)` on the `display` service every 40 ms
    while the value is moving (QS drag, brightness ramp animation,
-   auto-brightness changes) and backs off to 250 ms when idle. The reply is
+   auto-brightness changes). The current idle interval is also 40 ms, so
+   brightness changes remain bounded to roughly one sample interval. The reply is
    the same raw ColorOS brightness (`222..8191`, mode 1 multi-brightness)
    that the slider controls.
 2. **Gamma 2.2 curve.** The raw value is mapped onto the panel backlight
@@ -112,6 +113,13 @@ vendor.samsung.hardware.light-service --trace-probe 15000  # 15 s, 40 ms samples
 - **Prior trace:** the user's [trace](file:///home/spize/projects/rom-porting/a52s/ColorOS/ColorOS-17.0.1/analyzing/logcat-p2/logs/a52s-lights-hal-trace.log) sampled `IDisplayManager.getBrightness(0)` and the panel node, not HAL `setLightState()` calls. It showed five DisplayManager transitions and panel convergence delays of 40–245 ms. That trace did not establish whether `setLightState()` receives intermediate brightness values during the drag; the direct HAL path is the exact behavior this adaptation is intended to cover.
 - **Verification state:** standalone ARM64 build, source-tree verifier, and staged-binary verifier pass. The built binary is staged at `target/vendor/bin/hw/vendor.samsung.hardware.light-service`; existing `vendor_file_contexts` and `vendor_fs_config` entries already define `hal_light_default_exec` and UID 0/GID 2000/mode 0755. It has not been flashed or device-tested. Next verify logcat lines `setLightState: raw brightness=...` during a held drag and compare the physical panel node. If those calls do not occur until release, the source event is not reaching `ILights` during drag, and this HAL-only route cannot make it live.
 - **Diagnostic probe:** `--trace-probe [duration_ms]` samples the DisplayManager value and panel node every 40 ms; it does not write sysfs.
+
+## Temporary ColorOS screen-brightness boost
+
+- ColorOS 17's `PowerManagerService` tracks the temporary display boost for five seconds. `BoostBrightnessStrategy` uses the model's maximum brightness, but `IDisplayManager.getBrightness(0)` returns the user's setting rather than that effective boosted value.
+- `BrightnessSync` now queries `android.os.IPowerManager.isScreenBrightnessBoosted()` (transaction 63, reverse-engineered from the donor `framework.jar`). While true, it writes the A52s backlight maximum (`max_brightness`, observed as 486) only when DPMS is `On`. On expiry, it restores the mapped current setting; if the PowerManager query fails, it also falls back to the normal setting rather than pinning maximum brightness.
+- SELinux adds only service-manager `find` for `power_service_30_0` to `hal_light_default`; its existing Binder call permission to `system_server_30_0` is reused. The existing vendor config entries for `vendor_sepolicy.cil` already specify root:root 0644 and `vendor_configs_file`.
+- Logs include `screen brightness boost active/inactive`, `sync: raw=... boost=... node=...`, and a one-shot warning if the boost query cannot be made. This path is source- and build-verified only until tested on the Galaxy A52s.
 
 ## Notes / history
 
